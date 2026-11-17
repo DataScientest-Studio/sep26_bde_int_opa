@@ -139,3 +139,23 @@ def test_predict_volatility_baseline_and_unknown_task():
 
 def test_predict_404_without_features():
     assert client_with(FakeDB()).get("/predict/BTCUSDT").status_code == 404
+
+
+def test_metrics_counts_requests_by_endpoint_and_status():
+    c = client_with(FakeDB())
+    c.get("/symbols")
+    c.get("/candles", params={"symbol": "ETHUSDT"})          # 404: no data
+    c.get("/health")
+    body = c.get("/metrics").text
+    assert 'http_requests_total{handler="/symbols",method="GET",status="200"}' in body
+    assert 'http_requests_total{handler="/candles",method="GET",status="404"}' in body
+    assert "http_request_duration_seconds_bucket" in body
+    assert 'handler="/metrics"' not in body                  # Prometheus scrapes are not counted
+    assert 'handler="/health"' not in body                   # nor the Docker healthcheck
+
+
+def test_predict_rounds_model_output():
+    db = FakeDB({"latest_features": [{"open_time": T0, "rv_16": 0.002}], "latest_prediction": [{
+        "open_time": T0, "horizon_candles": 1, "y_pred_label": 0, "y_pred_value": 0.4949257471802178,
+        "model_version": "v1"}]})
+    assert client_with(db).get("/predict/BTCUSDT").json()["prob_up"] == 0.4949

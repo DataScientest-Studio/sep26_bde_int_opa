@@ -104,6 +104,25 @@ Interactive docs: http://localhost:8000/docs
 | `GET /predict/{symbol}?task=direction\|volatility` | newest prediction of the active model, or a naive baseline (`source: "baseline"`) while no model is active; `stale: true` if the model's prediction is older than the newest candle |
 | `GET /predict?symbol=BTCUSDT&task=direction` | same, symbol as query parameter |
 
+### Monitoring (Grafana, Stage 4)
+
+`docker compose up -d` also starts **Prometheus** (http://localhost:9090) and **Grafana** (http://localhost:3000,
+opens without login; admin: `admin` / `admin`, local only).
+
+```
+FastAPI  --GET /metrics-->  Prometheus (every 10 s)  -->  Grafana dashboard "OPA API health"
+```
+
+- The API exposes `GET /metrics` (`prometheus-fastapi-instrumentator`): every request is counted per endpoint,
+  method and exact status code, and timed. Not counted: `/metrics` (the scrapes) and `/health` (the Docker
+  healthcheck), so the dashboard shows real traffic only.
+- Prometheus scrapes it every 10 s (`monitoring/prometheus/prometheus.yml`) and keeps 15 days.
+- Grafana loads the data source and the dashboard from files at start-up (`monitoring/grafana/`), so nothing has
+  to be clicked together: API up, requests per second, 4xx / 5xx error rates, average and p95 response time,
+  traffic per endpoint and per status code, and a request count table.
+- To fill the dashboard with traffic for a demo: `python src/monitoring/traffic.py` (2 min, includes a few
+  deliberate 404 / 422 calls).
+
 ## Mongo document format (bronze contract)
 
 Collection: `raw_klines`. Every extractor writes documents in this format:
@@ -123,10 +142,11 @@ Do not change this format without telling the team first.
 Based on the DataScientest template (cookiecutter data science).
 
 ```
-├── docker-compose.yml        # Postgres + Mongo + API + Airflow
+├── docker-compose.yml        # Postgres + Mongo + API + Prometheus + Grafana + Airflow
 ├── docker/
 │   ├── api.Dockerfile        # API image
 │   └── airflow.Dockerfile    # Airflow image (official image + our libraries)
+├── monitoring/               # Prometheus config, Grafana data source + dashboard  (Talgat, Stage 4)
 ├── airflow/dags/
 │   ├── opa_pipeline.py       # batch DAG: bronze -> silver -> gold -> quality -> predict  (Talgat, Stage 3)
 │   └── opa_retrain.py        # weekly DAG: retrain + activate the models, then predict  (Dennis, Stage 3)
@@ -150,6 +170,8 @@ Based on the DataScientest template (cookiecutter data science).
 │   │   └── predict_model.py  # predictions -> table read by the API (Dennis)
 │   ├── api/
 │   │   └── main.py           # FastAPI                    (Talgat, Stage 2)
+│   ├── monitoring/
+│   │   └── traffic.py        # demo traffic for the Grafana dashboard  (Talgat, Stage 4)
 │   ├── pipeline/
 │   │   └── check_quality.py  # data quality gate, last DAG task (Talgat, Stage 3)
 │   └── visualization/        # Streamlit / charts         (Stage 4)
