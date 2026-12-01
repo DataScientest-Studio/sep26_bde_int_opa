@@ -21,6 +21,7 @@ x-airflow-common: &airflow-common
     - ./src:/opt/airflow/opa/src:ro
     - ./sql:/opt/airflow/opa/sql:ro
     - ./models:/opt/airflow/opa/models     # trained models: written by train (and the notebooks), read by predict
+    - ./.git:/opt/airflow/opa/.git:ro      # only read, for the commit in the model version (train_model.git_sha)
     - airflow_logs:/opt/airflow/logs
   depends_on: &airflow-depends
     airflow-db:

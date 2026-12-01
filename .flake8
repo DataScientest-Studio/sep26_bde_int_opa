@@ -1,0 +1,5 @@
+# flake8 settings, used by CI (.github/workflows/ci.yaml) and by "flake8 ." on your PC
+[flake8]
+max-line-length = 127
+max-complexity = 10
+exclude = .git,__pycache__,.venv,venv,notebooks,scratch,models,data
