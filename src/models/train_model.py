@@ -325,11 +325,36 @@ def finalize(name, train, val, test, symbol_filter=None, task=TASK):
 
 # --- Artifacts and registry -------------------------------------------------
 def git_sha():
+    """Short commit of the code that trains, for the model version; "nogit" if it cannot be found.
+
+    The Airflow containers have no usable git (no binary, or the mounted repo belongs to another user), so
+    the commit is then read straight from the files in .git, which docker-compose mounts read-only.
+    """
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-        return out.stdout.strip() or "nogit"
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
     except OSError:
-        return "nogit"
+        pass
+    return read_git_head(ROOT / ".git") or "nogit"
+
+
+def read_git_head(git_dir):
+    """The commit HEAD points to (7 characters), read from .git without the git command; None if unknown."""
+    try:
+        head = (git_dir / "HEAD").read_text().strip()
+        if not head.startswith("ref: "):
+            return head[:7] or None                           # detached HEAD holds the commit itself
+        ref = head[len("ref: "):]
+        if (git_dir / ref).is_file():
+            return (git_dir / ref).read_text().strip()[:7] or None
+        if (git_dir / "packed-refs").is_file():               # after "git gc" the branch tips live here
+            for line in (git_dir / "packed-refs").read_text().splitlines():
+                if line.endswith(" " + ref):
+                    return line.split()[0][:7]
+    except OSError:
+        pass
+    return None
 
 
 def make_version(now=None):

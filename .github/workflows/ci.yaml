@@ -1,0 +1,149 @@
+# CI: runs on every push to a branch and on every pull request. Master is covered by release.yaml, which runs
+# this same workflow first. Four jobs, in parallel:
+#   lint    flake8 (settings in .flake8)
+#   test    pytest: unit tests of extractors, transform, features, models, API and front-end
+#   dags    builds the Airflow image and runs tests/test_dags.py inside it (those tests need Airflow)
+#   stack   builds the API and Streamlit images, starts them with Postgres, fills the warehouse with synthetic
+#           candles, runs the real pipeline scripts (features, training, predictions) and checks the API, the
+#           monitoring (Prometheus scrapes the API, Grafana has its dashboard) and every Streamlit page
+name: CI
+
+on:
+  push:
+    branches-ignore: [master]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.10"        # the same Python as the API, Streamlit and Airflow images
+
+jobs:
+  lint:
+    name: Lint (flake8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install flake8
+      - run: flake8 . --count --statistics
+
+  test:
+    name: Unit tests (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-frontend.txt pytest
+      - run: python -m pytest -q
+
+  dags:
+    name: DAG tests (inside the Airflow image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the Airflow image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/airflow.Dockerfile
+          tags: opa-airflow:ci
+          load: true
+          cache-from: type=gha,scope=airflow
+          cache-to: type=gha,mode=max,scope=airflow
+      - name: Run tests/test_dags.py with the image's Airflow
+        run: |
+          docker run --rm -v "$PWD:/opt/airflow/opa" -w /opt/airflow/opa opa-airflow:ci \
+            bash -c "pip install --quiet pytest && python -m pytest -q -p no:cacheprovider tests/test_dags.py"
+
+  stack:
+    name: Docker images + smoke test
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose -p opa      # project "opa": compose then runs the images opa-api and opa-streamlit
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the API image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/api.Dockerfile
+          tags: opa-api:latest
+          load: true
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - name: Build the Streamlit image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/streamlit.Dockerfile
+          tags: opa-streamlit:latest
+          load: true
+          cache-from: type=gha,scope=streamlit
+          cache-to: type=gha,mode=max,scope=streamlit
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt
+      - name: Start Postgres, API and Streamlit
+        run: |
+          cp .env.example .env
+          $COMPOSE up -d --no-build --wait --wait-timeout 180 postgres api streamlit
+      - name: Run the pipeline on synthetic candles (silver -> gold -> models -> predictions)
+        run: |
+          python tests/smoke/seed_silver.py 3000
+          python src/features/build_features.py
+          python src/models/train_model.py --activate
+          python src/models/predict_model.py --all --backfill
+      - name: Check the API
+        run: |
+          api() { curl -fsS "http://localhost:8000$1"; echo; }
+          api /ready
+          api /stats | jq -e 'length == 2'
+          api "/predict/BTCUSDT?task=direction" | jq -e '.source == "model" and .stale == false'
+          api "/predict/SOLUSDT?task=volatility" | jq -e '.source == "model" and .predicted_vol > 0'
+          api "/predictions/history?symbol=BTCUSDT&task=volatility&limit=200" | jq -e 'length == 200'
+          api "/models?active_only=true" | jq -e 'length == 4'
+      - name: Check the monitoring (API /metrics -> Prometheus -> Grafana)
+        run: |
+          # the API counted the calls above, including the Streamlit endpoints
+          curl -fsS http://localhost:8000/metrics | grep 'http_requests_total{handler="/predictions/history"'
+          $COMPOSE up -d --no-build --wait --wait-timeout 180 prometheus grafana
+          health=""
+          for i in $(seq 1 30); do
+            health=$(curl -fsS http://localhost:9090/api/v1/targets \
+              | jq -r '.data.activeTargets[] | select(.labels.job == "api") | .health' || true)
+            [ "$health" = "up" ] && break
+            sleep 2
+          done
+          echo "Prometheus scrapes the API: $health"
+          [ "$health" = "up" ]
+          for i in $(seq 1 30); do curl -fsS http://localhost:3000/api/health && break; sleep 2; done
+          curl -fsS "http://localhost:3000/api/search?type=dash-db" | jq -e 'length >= 1'   # the dashboard was provisioned
+      - name: Check every Streamlit page against the real API
+        run: |
+          curl -fsS http://localhost:8501/_stcore/health; echo
+          $COMPOSE exec -T streamlit python - < tests/smoke/check_streamlit.py
+      - name: Container logs
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 200
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down -v

@@ -382,3 +382,30 @@ def test_backfill_needs_all(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         pm.main()
     assert stop.value.code == 2                      # argparse: usage error, nothing written
+
+
+# --- Model version: the commit, also without git ---------------------------------------
+def test_git_head_from_branch_file_packed_refs_and_detached(tmp_path):
+    git = tmp_path / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/master\r\n")              # Windows line ending
+    (git / "refs" / "heads" / "master").write_text("71010fa57215b0cd83e1762000c6c38e71cd2e31\n")
+    assert tm.read_git_head(git) == "71010fa"
+    (git / "refs" / "heads" / "master").unlink()
+    (git / "packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted\n"
+                                     "99b236c0000000000000000000000000000000000 refs/heads/master\n")
+    assert tm.read_git_head(git) == "99b236c"
+    (git / "HEAD").write_text("3415ea6000000000000000000000000000000000\n")
+    assert tm.read_git_head(git) == "3415ea6"
+    assert tm.read_git_head(tmp_path / "missing") is None
+
+
+def test_git_sha_falls_back_to_the_git_files(tmp_path, monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")                     # like the Airflow image: no git command
+    monkeypatch.setattr(tm.subprocess, "run", no_git)
+    monkeypatch.setattr(tm, "ROOT", tmp_path)
+    assert tm.git_sha() == "nogit"
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("b2597cb000000000000000000000000000000000\n")
+    assert tm.git_sha() == "b2597cb"
