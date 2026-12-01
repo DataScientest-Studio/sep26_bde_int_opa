@@ -1,6 +1,10 @@
-"""DAG structure tests. They need Airflow, so they run inside the Airflow container and are skipped elsewhere:
+"""DAG structure tests. They need Airflow, so they are skipped by a normal `pytest` run.
 
-    docker compose exec airflow-scheduler bash -c "cd /opt/airflow && python -m pytest -q /opt/airflow/opa/tests/test_dags.py"
+CI runs them inside the Airflow image (job "DAG tests" in .github/workflows/ci.yaml): the image has
+Airflow, and the repo is mounted into it. The command to do the same on your PC is in the README
+(section Airflow). A quicker check of the running stack, without pytest:
+
+    docker compose exec airflow-scheduler airflow dags list-import-errors
 """
 from pathlib import Path
 
@@ -15,6 +19,7 @@ DAGS = Path(__file__).resolve().parents[1] / "airflow" / "dags"
 
 @pytest.fixture(scope="module")
 def bag():
+    # bag.dags[...] (not bag.get_dag): parsing needs no Airflow metadata database, so this runs in a bare container
     return DagBag(dag_folder=str(DAGS), include_examples=False)
 
 
@@ -24,13 +29,13 @@ def test_dags_load_without_errors(bag):
 
 
 def test_pipeline_order_ends_with_predict(bag):
-    dag = bag.get_dag("opa_pipeline_15m")
+    dag = bag.dags["opa_pipeline_15m"]
     order = ["extract_rest_bronze", "transform_silver", "build_features_gold", "check_quality", "predict"]
     for upstream, downstream in zip(order, order[1:]):
         assert dag.get_task(downstream).upstream_task_ids == {upstream}
 
 
 def test_retrain_trains_then_predicts(bag):
-    dag = bag.get_dag("opa_retrain_weekly")
+    dag = bag.dags["opa_retrain_weekly"]
     assert dag.get_task("predict").upstream_task_ids == {"train"}
     assert "--activate" in dag.get_task("train").bash_command

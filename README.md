@@ -88,6 +88,17 @@ Airflow image uses the same scikit-learn version as `requirements.txt` (and nump
 gold feature row, or if outcomes lag behind. Failed tasks are retried twice, runs never overlap,
 and old runs are not backfilled (`extract_rest.py` fills gaps by itself).
 
+Check that both DAGs load (no pytest needed): `docker compose exec airflow-scheduler airflow dags list-import-errors`.
+The DAG tests (`tests/test_dags.py`) need Airflow, so a normal `pytest` run skips them; CI runs them inside the Airflow
+image. The same on your PC, after `docker compose build`:
+
+```bash
+docker run --rm -v "${PWD}:/opt/airflow/opa" -w /opt/airflow/opa opa-airflow:local bash -c "pip install -q pytest && python -m pytest -q -p no:cacheprovider tests/test_dags.py"
+```
+
+Model versions look like `20261127T101825Z-71010fa`: training time (UTC) + the commit of the code. The Airflow
+containers have no git, so `./.git` is mounted read-only and `train_model.py` reads the commit from its files.
+
 Notes:
 - The pipeline only runs while the machine is awake and Docker is running; after a pause the next run catches up.
 - Pause the DAG in the UI before running the scripts by hand, so two runs don't overlap.
@@ -155,6 +166,35 @@ FastAPI  --GET /metrics-->  Prometheus (every 10 s)  -->  Grafana dashboard "OPA
 - To fill the dashboard with traffic for a demo: `python src/monitoring/traffic.py` (2 min, includes a few
   deliberate 404 / 422 calls).
 
+## CI/CD (GitHub Actions, Stage 4)
+
+| Workflow | Runs on | Jobs |
+|---|---|---|
+| `.github/workflows/ci.yaml` | every push to a branch, every pull request | **lint** (flake8, settings in `.flake8`) · **test** (pytest, all unit tests) · **dags** (Airflow image built, `tests/test_dags.py` run inside it) · **stack** (API + Streamlit images built and started with Postgres, Prometheus and Grafana; smoke test below) |
+| `.github/workflows/release.yaml` | every push to `master` (= every merged pull request) | the whole CI workflow first, then **publish**: build the API, Streamlit and Airflow images and push them to Docker Hub |
+
+**Smoke test** (job *stack*): it starts the real containers and runs the real scripts, without Binance.
+`tests/smoke/seed_silver.py` writes a month of synthetic candles into `fact_kline`; then `build_features.py`,
+`train_model.py --activate` and `predict_model.py --all --backfill` fill the gold layer; then CI checks the API
+answers (`curl` + `jq`), starts Prometheus and Grafana and checks that Prometheus scrapes the API and Grafana has
+its dashboard, and runs every Streamlit page inside its container against that API (`tests/smoke/check_streamlit.py`).
+It tests what unit tests cannot: that the images start, find each other by service name, and work together on real
+tables.
+
+**Docker Hub:** the images are pushed as `<user>/opa-api`, `<user>/opa-streamlit` and `<user>/opa-airflow`, tagged
+`latest` and `sha-<commit>`. The workflow needs two repository secrets (GitHub: *Settings > Secrets and variables >
+Actions*): `DOCKERHUB_USERNAME` (lower case) and `DOCKERHUB_TOKEN` (Docker Hub: *Account settings > Personal access
+tokens*, permission *Read & Write*). Without them the release still builds the images and only skips the push, with a
+warning in the run.
+
+Before you push, the same checks on your PC:
+
+```bash
+pip install flake8 pytest
+flake8 .                 # code style, settings in .flake8
+python -m pytest -q      # unit tests
+```
+
 ## Mongo document format (bronze contract)
 
 Collection: `raw_klines`. Every extractor writes documents in this format:
@@ -174,6 +214,10 @@ Do not change this format without telling the team first.
 Based on the DataScientest template (cookiecutter data science).
 
 ```
+├── .github/workflows/
+│   ├── ci.yaml               # every branch and PR: lint, tests, DAG tests, images, smoke test  (Dennis, Stage 4)
+│   └── release.yaml          # master: the same checks, then the images to Docker Hub           (Dennis, Stage 4)
+├── .flake8                   # code-style settings for flake8 (CI and local)
 ├── docker-compose.yml        # Postgres + Mongo + API + Streamlit + Prometheus + Grafana + Airflow
 ├── docker/
 │   ├── api.Dockerfile        # API image
@@ -219,7 +263,7 @@ Based on the DataScientest template (cookiecutter data science).
 ├── notebooks/
 │   ├── 01_train_direction.ipynb  # direction model, step by step  (Dennis, Stage 2)
 │   └── 02_train_volatility.ipynb # volatility model, step by step (Dennis, Stage 3)
-├── tests/
+├── tests/                    # unit tests (pytest); tests/smoke/: the CI smoke test of the running stack
 ├── docs/                     # UML, report, data samples
 ├── reports/figures/
 └── scratch/                  # personal experiments, ignored by git (see scratch/README.md)
