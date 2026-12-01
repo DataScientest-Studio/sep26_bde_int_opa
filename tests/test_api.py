@@ -46,7 +46,8 @@ def teardown_function():
 
 
 def test_every_query_file_exists():
-    for name in ("symbols", "candles", "stats", "latest_features", "latest_prediction", "baseline_direction"):
+    for name in ("symbols", "candles", "stats", "latest_features", "latest_prediction", "baseline_direction",
+                 "prediction_history", "models"):
         assert main.load_query(name).strip()
 
 
@@ -159,3 +160,43 @@ def test_predict_rounds_model_output():
         "open_time": T0, "horizon_candles": 1, "y_pred_label": 0, "y_pred_value": 0.4949257471802178,
         "model_version": "v1"}]})
     assert client_with(db).get("/predict/BTCUSDT").json()["prob_up"] == 0.4949
+
+
+def history_row(i, scored=True):
+    return {"open_time": T0 - timedelta(minutes=15 * i), "model_version": "v1", "source": "batch",
+            "horizon_candles": 1, "y_pred_label": 1, "y_pred_value": 0.56, "y_baseline": 0.5,
+            "realized_ret": 0.001 if scored else None, "realized_dir": 0 if scored else None,
+            "realized_vol": None}
+
+
+def test_prediction_history_maps_rows_and_passes_params():
+    db = FakeDB({"prediction_history": [history_row(1), history_row(0, scored=False)]})
+    r = client_with(db).get("/predictions/history", params={"symbol": "SOLUSDT", "limit": 2})
+    assert r.status_code == 200
+    first, newest = r.json()
+    assert first["predicted"] == 0.56 and first["predicted_up"] is True and first["baseline"] == 0.5
+    assert first["realized_up"] is False and first["source"] == "batch"
+    assert newest["realized_up"] is None and newest["realized_ret"] is None      # outcome not known yet
+    assert db.calls[0] == ("prediction_history",
+                           {"symbol": "SOLUSDT", "interval": "15m", "task": "direction", "limit": 2})
+
+
+def test_prediction_history_empty_and_validation():
+    c = client_with(FakeDB())
+    assert c.get("/predictions/history").json() == []                          # no predictions yet: no error
+    assert c.get("/predictions/history", params={"limit": 0}).status_code == 422
+    assert c.get("/predictions/history", params={"task": "moon"}).status_code == 422
+
+
+def test_models_lists_registry_rows():
+    row = {"model_id": 10, "task": "volatility", "symbol": "BTCUSDT", "interval": "15m",
+           "model_version": "20261117T122838Z-9ec06d3", "algo": "sklearn.HistGradientBoostingRegressor",
+           "feature_set": "v1", "horizon_candles": 4, "metrics": {"test_rmse": 0.00121, "improvement": 0.17},
+           "train_start": T0, "train_end": T0, "trained_at": T0, "is_active": True, "promoted_at": None}
+    db = FakeDB({"models": [row]})
+    c = client_with(db)
+    body = c.get("/models", params={"task": "volatility", "active_only": "true"}).json()
+    assert body[0]["metrics"]["improvement"] == 0.17 and body[0]["is_active"] is True
+    assert db.calls[0] == ("models", {"task": "volatility", "active_only": True, "limit": 50})
+    c.get("/models")
+    assert db.calls[1] == ("models", {"task": None, "active_only": False, "limit": 50})

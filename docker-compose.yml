@@ -83,6 +83,23 @@ services:
       postgres:
         condition: service_healthy
 
+  # ---------------- Streamlit front-end (Stage 4): reads everything through the API ----------------
+  streamlit:
+    build:
+      context: .
+      dockerfile: docker/streamlit.Dockerfile
+    container_name: opa_streamlit
+    restart: unless-stopped
+    environment:
+      API_URL: http://api:8000                 # the API by service name, inside the compose network
+      API_PUBLIC_URL: http://localhost:8000    # the same API as the browser reaches it (link to /docs)
+      GRAFANA_URL: http://localhost:3000       # the monitoring dashboard, linked in the sidebar
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
   # ---------------- Monitoring (Stage 4): Prometheus collects the API metrics, Grafana shows them ----------------
   prometheus:
     image: prom/prometheus:v2.55.1

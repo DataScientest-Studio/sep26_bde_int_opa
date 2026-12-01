@@ -319,3 +319,66 @@ def test_only_direction_gets_an_up_down_label():
 def test_response_time_is_utc():
     berlin = datetime(2026, 10, 30, 10, 0, tzinfo=timezone(pd.Timedelta(hours=1)))
     assert pm.to_response("BTCUSDT", berlin, 0.4, "v")["open_time"] == "2026-10-30T09:00:00+00:00"
+
+
+# --- Backfill: history after the training period ------------------------------
+def fake_backfill_db(monkeypatch, paths, data, feature_set=tm.FEATURE_SET, after=10):
+    """The database steps of backfill_with(): the model's training ended `after` candles before the newest."""
+    written = []
+    train_end = data["open_time"].iloc[-after - 1]
+
+    def load_active_model(conn, symbol, task, interval):
+        return {"symbol_id": 1, "model_id": 7, "model_version": "20261030T091502Z-test",
+                "artifact_path": paths[task], "feature_set": tm.FEATURE_SET, "train_end": train_end}
+
+    def load_features_since(conn, symbol_id, cols, since, interval):
+        rows = data[data["open_time"] > since]
+        frame = rows[["open_time", *cols]].reset_index(drop=True)
+        frame.insert(1, "feature_set", feature_set)
+        return frame
+
+    monkeypatch.setattr(pm, "load_active_model", load_active_model)
+    monkeypatch.setattr(pm, "load_features_since", load_features_since)
+    monkeypatch.setattr(pm, "save_predictions", lambda conn, rows: written.extend(rows))
+    return written, train_end
+
+
+def test_score_many_matches_score(artifacts):
+    paths, _, data = artifacts
+    for task in ("direction", "volatility"):
+        loaded = pm.load_artifact(paths[task])
+        many = pm.score_many(loaded, data.iloc[-5:])
+        single = [pm.score(loaded, data.iloc[i][tm.FEATURE_COLS].to_dict()) for i in range(-5, 0)]
+        assert many == pytest.approx(single)
+
+
+def test_backfill_writes_only_candles_after_the_training_period(artifacts, monkeypatch):
+    paths, _, data = artifacts
+    written, train_end = fake_backfill_db(monkeypatch, paths, data)
+    assert pm.backfill_with(None, "BTCUSDT", task="direction") == 10
+    assert len(written) == 10 and all(r["open_time"] > train_end for r in written)
+    assert {r["source"] for r in written} == {"backfill"} and {r["horizon"] for r in written} == {1}
+    assert all(r["label"] == int(r["value"] > 0.5) for r in written)
+    assert {r["baseline"] for r in written} == {0.5}
+
+
+def test_backfill_volatility_stores_the_last_four_hours_as_baseline(artifacts, monkeypatch):
+    paths, _, data = artifacts
+    written, _ = fake_backfill_db(monkeypatch, paths, data, after=3)
+    assert pm.backfill_with(None, "BTCUSDT", task="volatility") == 3
+    assert [r["baseline"] for r in written] == pytest.approx(list(data["rv_16"].iloc[-3:]))
+    assert all(r["label"] is None and r["value"] > 0 and r["horizon"] == 4 for r in written)
+
+
+def test_backfill_refuses_a_changed_feature_set(artifacts, monkeypatch):
+    paths, _, data = artifacts
+    fake_backfill_db(monkeypatch, paths, data, feature_set="v2")
+    with pytest.raises(pm.PredictionError, match="Retrain"):
+        pm.backfill_with(None, "BTCUSDT")
+
+
+def test_backfill_needs_all(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["predict_model.py", "BTCUSDT", "--backfill"])
+    with pytest.raises(SystemExit) as stop:
+        pm.main()
+    assert stop.value.code == 2                      # argparse: usage error, nothing written
