@@ -32,9 +32,9 @@ Requirements: Docker, Python 3.10+
 git clone https://github.com/DataScientest-Studio/sep26_bde_int_opa.git
 cd sep26_bde_int_opa
 cp .env.example .env
-docker compose up -d --build         # starts Postgres + Mongo + API (rebuilds the API image)
+docker compose up -d --build         # starts Postgres, Mongo, API, Streamlit, Prometheus, Grafana, Airflow (rebuilds the images)
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-frontend.txt
 python src/data/db.py                # checks that both databases are reachable
 ```
 
@@ -50,7 +50,13 @@ python src/data/transform.py             # Mongo         -> fact_kline         (
 python src/features/build_features.py    # fact_kline    -> gold_features, outcomes (gold)
 python src/models/train_model.py --activate   # train, register and activate the models (direction + volatility)
 python src/models/predict_model.py --all      # write the newest predictions per symbol for the API
+python src/models/predict_model.py --all --backfill   # once after training: also the history since the training period
 ```
+
+`--backfill` writes predictions for every candle after each active model's training period (`train_end` in
+`model_registry`). The model never saw those candles, so they are out-of-sample, like its test part; they give
+the prediction history (API `/predictions/history`, Streamlit page *Predictions*) data right away instead of
+after days of 15-minute runs. The weekly retrain DAG runs it after every retraining.
 
 The notebooks `01_train_direction.ipynb` and `02_train_volatility.ipynb` do the training step by step with explanations
 (`pip install jupyter`, then pick the `.venv` kernel). Model files are written to `models/<task>/<symbol>/`
@@ -73,7 +79,8 @@ Each task runs one project script unchanged, so the DAG is exactly the manual pi
 `predict` writes the newest prediction of every active model into `predictions`, which the API reads; it only runs
 after `check_quality` passed. Before the first training there is no active model, and `predict` writes nothing.
 
-DAG `opa_retrain_weekly` (Sunday 03:30 UTC) retrains both models with `train_model.py --activate`, then runs `predict`.
+DAG `opa_retrain_weekly` (Sunday 03:30 UTC) retrains both models with `train_model.py --activate`, then runs
+`predict_model.py --all --backfill`.
 Trigger it once by hand after the first data load (Airflow UI: the play button), so the pipeline has models to use.
 Models trained in the notebooks on your PC work too: `./models` is mounted into the Airflow containers, and the
 Airflow image uses the same scikit-learn version as `requirements.txt` (and numpy 2), so the files load in both places.
@@ -103,6 +110,31 @@ Interactive docs: http://localhost:8000/docs
 | `GET /features/latest?symbol=BTCUSDT` | newest gold feature row |
 | `GET /predict/{symbol}?task=direction\|volatility` | newest prediction of the active model, or a naive baseline (`source: "baseline"`) while no model is active; `stale: true` if the model's prediction is older than the newest candle |
 | `GET /predict?symbol=BTCUSDT&task=direction` | same, symbol as query parameter |
+| `GET /predictions/history?symbol=BTCUSDT&task=volatility&limit=672` | past predictions, one per candle, oldest first, next to what really happened (`realized_*` null until known) |
+| `GET /models?task=direction&active_only=true` | trained models from `model_registry`, newest first, with their test scores |
+
+### Streamlit (front-end, Stage 4)
+
+Runs in Docker (`opa_streamlit`): **http://localhost:8501**. It gets every number through the API (`API_URL`,
+in compose `http://api:8000`) and never connects to a database.
+
+| Page | Shows | API endpoints |
+|---|---|---|
+| Overview | price, 24 h change and both predictions per coin; data freshness; how the pipeline fits together | `/candles`, `/predict`, `/features/latest`, `/stats` |
+| Market | candlestick chart with volume (1 day to 3 weeks), newest gold features | `/candles`, `/features/latest` |
+| Predictions | past predictions next to what really happened: direction hit rate and AUC, volatility against the baseline | `/predict`, `/predictions/history` |
+| Models | active models per task and coin, test scores against their baselines, every registered version | `/models` |
+
+Local development with auto-reload (API running on port 8000):
+
+```bash
+pip install -r requirements-frontend.txt
+streamlit run src/visualization/app.py      # http://localhost:8501 (stop the container first, or add --server.port 8502)
+```
+
+Code: `src/visualization/app.py` (navigation, API status), `views/` (one file per page), `api_client.py` (the only
+place that talks to the API, answers cached for 60 s), `analysis.py` (scores, tested), `charts.py` (Plotly figures).
+Tests: `tests/test_frontend.py` runs every page against a fake API.
 
 ### Monitoring (Grafana, Stage 4)
 
@@ -142,9 +174,10 @@ Do not change this format without telling the team first.
 Based on the DataScientest template (cookiecutter data science).
 
 ```
-├── docker-compose.yml        # Postgres + Mongo + API + Prometheus + Grafana + Airflow
+├── docker-compose.yml        # Postgres + Mongo + API + Streamlit + Prometheus + Grafana + Airflow
 ├── docker/
 │   ├── api.Dockerfile        # API image
+│   ├── streamlit.Dockerfile  # front-end image                 (Dennis, Stage 4)
 │   └── airflow.Dockerfile    # Airflow image (official image + our libraries)
 ├── monitoring/               # Prometheus config, Grafana data source + dashboard  (Talgat, Stage 4)
 ├── airflow/dags/
@@ -153,6 +186,8 @@ Based on the DataScientest template (cookiecutter data science).
 ├── .dockerignore
 ├── .env.example              # copy to .env (never commit .env)
 ├── requirements.txt
+├── requirements-frontend.txt # Streamlit + Plotly (own file: the API image stays small)
+├── .streamlit/config.toml    # Streamlit settings
 ├── sql/
 │   ├── init.sql              # Postgres schema (silver + gold)
 │   └── queries/              # reusable SQL used by the API, features and report
@@ -174,7 +209,12 @@ Based on the DataScientest template (cookiecutter data science).
 │   │   └── traffic.py        # demo traffic for the Grafana dashboard  (Talgat, Stage 4)
 │   ├── pipeline/
 │   │   └── check_quality.py  # data quality gate, last DAG task (Talgat, Stage 3)
-│   └── visualization/        # Streamlit / charts         (Stage 4)
+│   └── visualization/        # Streamlit front-end        (Dennis, Stage 4)
+│       ├── app.py            # entry point: navigation, API status
+│       ├── views/            # one file per page: overview, market, predictions, models
+│       ├── api_client.py     # the only place that talks to the API
+│       ├── analysis.py       # scores shown on the pages (hit rate, AUC, RMSE vs baseline)
+│       └── charts.py         # Plotly figures
 ├── models/                   # saved model artifacts (ignored by git)
 ├── notebooks/
 │   ├── 01_train_direction.ipynb  # direction model, step by step  (Dennis, Stage 2)

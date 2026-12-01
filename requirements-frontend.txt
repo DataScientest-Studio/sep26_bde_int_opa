@@ -1,0 +1,6 @@
+# Streamlit front-end (Stage 4). A file of its own, so the API image does not carry Streamlit and Plotly.
+# Local:  pip install -r requirements-frontend.txt   (next to requirements.txt)
+streamlit==1.65.0
+plotly==7.1.0
+pandas
+requests

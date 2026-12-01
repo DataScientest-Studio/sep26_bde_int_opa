@@ -3,7 +3,8 @@
 Owner: Dennis
 
     train      gold_features + outcomes -> new models, registered and activated   (src/models/train_model.py --activate)
-    predict    active models -> Postgres predictions, so the API serves the new models at once
+    predict    active models -> Postgres predictions, so the API serves the new models at once,
+               plus the history since each new model's training period (--backfill, out-of-sample)
 
 train_model.py compares the candidates on the validation part, refits the best one per task and
 symbol, saves it under models/<task>/<symbol>/ and switches the active model in model_registry.
@@ -42,6 +43,6 @@ with DAG(
         return BashOperator(task_id=task_id, bash_command=f"cd {OPA_HOME} && python {command}")
 
     train = script("train", "src/models/train_model.py --activate")
-    predict = script("predict", "src/models/predict_model.py --all")
+    predict = script("predict", "src/models/predict_model.py --all --backfill")
 
     train >> predict

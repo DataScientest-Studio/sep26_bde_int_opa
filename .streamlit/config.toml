@@ -1,0 +1,10 @@
+# Streamlit settings for the OPA front-end (read from the folder streamlit is started in: the repo root,
+# or /app in the container).
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "viewer"      # no "Deploy" button: this app runs in docker-compose, not on Streamlit Cloud
+
+[theme]
+primaryColor = "#2563eb"    # blue: red would read as an error on the selected buttons

@@ -29,8 +29,15 @@ Errors:
     FeaturesNotFound  no gold_features row for this symbol yet
     PredictionError   anything else that makes a prediction impossible
 
+Backfill: `--backfill` also writes predictions for every candle after the active model's training
+period (source 'backfill'). Those candles were never used to fit the model, so the predictions are
+out-of-sample, like the test part in train_model.py. They give the prediction history (GET
+/predictions/history, the Streamlit page) real data right after training instead of after days of
+15-minute runs. Candles inside the training period are never backfilled: the model has seen them.
+
 Run from the repo root:
     python src/models/predict_model.py --all                   # every task and symbol with an active model
+    python src/models/predict_model.py --all --backfill        # plus history since each model's training period
     python src/models/predict_model.py BTCUSDT                 # one symbol, direction
     python src/models/predict_model.py SOLUSDT --task volatility --no-save
 """
@@ -47,6 +54,7 @@ import numpy as np
 import pandas as pd
 import sklearn
 from psycopg2 import sql
+from psycopg2.extras import execute_batch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src" / "data"))
@@ -73,7 +81,7 @@ class FeaturesNotFound(PredictionError):
 
 
 ACTIVE_MODEL_SQL = """
-SELECT s.symbol_id, r.model_id, r.model_version, r.artifact_path, r.feature_set
+SELECT s.symbol_id, r.model_id, r.model_version, r.artifact_path, r.feature_set, r.train_end
 FROM dim_symbol s
 JOIN model_registry r
   ON r.task = %(task)s AND r.interval = %(interval)s AND r.is_active
@@ -112,7 +120,7 @@ def load_active_model(conn, symbol, task=TASK, interval=INTERVAL):
     if row is None:
         raise ModelNotFound(f"No active {task} model for {symbol} ({interval}). "
                             f"Train one: python src/models/train_model.py --task {task} --activate")
-    keys = ("symbol_id", "model_id", "model_version", "artifact_path", "feature_set")
+    keys = ("symbol_id", "model_id", "model_version", "artifact_path", "feature_set", "train_end")
     return dict(zip(keys, row))
 
 
@@ -132,16 +140,38 @@ def load_latest_features(conn, symbol_id, feature_cols, interval=INTERVAL):
     return row[0], row[1], dict(zip(feature_cols, row[2:]))
 
 
+def load_features_since(conn, symbol_id, feature_cols, since, interval=INTERVAL):
+    """Every gold_features row after `since`, oldest first, as a DataFrame (open_time, feature_set, columns)."""
+    query = sql.SQL("""
+        SELECT open_time, feature_set, {cols} FROM gold_features
+        WHERE symbol_id = %(symbol_id)s AND interval = %(interval)s AND open_time > %(since)s
+        ORDER BY open_time;
+    """).format(cols=sql.SQL(", ").join(sql.Identifier(c) for c in feature_cols))
+    with conn.cursor() as cur:
+        cur.execute(query, {"symbol_id": symbol_id, "interval": interval, "since": since})
+        rows = cur.fetchall()
+    return pd.DataFrame(rows, columns=["open_time", "feature_set", *feature_cols])
+
+
+def prediction_row(entry, open_time, value, horizon, interval, task, source, baseline):
+    label = int(value > THRESHOLD) if task == "direction" else None   # only direction has an up/down label
+    return {"symbol_id": entry["symbol_id"], "interval": interval, "open_time": open_time, "task": task,
+            "model_id": entry["model_id"], "horizon": horizon, "label": label,
+            "value": value, "baseline": baseline, "source": source}
+
+
 def save_prediction(conn, entry, open_time, value, horizon, interval=INTERVAL, task=TASK,
                     source="adhoc", baseline=BASELINE_PROB):
     """One row in `predictions`. A second run for the same candle and model updates it."""
-    label = int(value > THRESHOLD) if task == "direction" else None   # only direction has an up/down label
     with conn.cursor() as cur:
-        cur.execute(SAVE_SQL, {
-            "symbol_id": entry["symbol_id"], "interval": interval, "open_time": open_time, "task": task,
-            "model_id": entry["model_id"], "horizon": horizon, "label": label,
-            "value": value, "baseline": baseline, "source": source,
-        })
+        cur.execute(SAVE_SQL, prediction_row(entry, open_time, value, horizon, interval, task, source, baseline))
+    conn.commit()
+
+
+def save_predictions(conn, rows):
+    """Many rows (dicts from prediction_row) in one transaction."""
+    with conn.cursor() as cur:
+        execute_batch(cur, SAVE_SQL, rows, page_size=500)
     conn.commit()
 
 
@@ -177,17 +207,21 @@ def score(artifact, features):
     volatility: expected volatility; the model learned log(volatility), so exp() turns it back
     """
     cols = artifact["feature_cols"]
-    row = pd.DataFrame([[features.get(c) for c in cols]], columns=cols).astype(float)   # None -> NaN
-    model = artifact["model"]
-    if artifact.get("kind", "classification") == "classification":
-        value = float(model.predict_proba(row)[0, 1])
-    else:
-        value = float(model.predict(row)[0])
-        if artifact.get("log_target"):
-            value = float(np.exp(value))
+    row = pd.DataFrame([[features.get(c) for c in cols]], columns=cols)
+    value = float(score_many(artifact, row)[0])
     if not np.isfinite(value):
         raise PredictionError("The model returned no valid number.")
     return value
+
+
+def score_many(artifact, frame):
+    """score() for many rows at once: one value per row of `frame` (NaN where the model gives none)."""
+    rows = frame[artifact["feature_cols"]].astype(float)   # the training column order; None -> NaN
+    model = artifact["model"]
+    if artifact.get("kind", "classification") == "classification":
+        return model.predict_proba(rows)[:, 1]
+    values = model.predict(rows)
+    return np.exp(values) if artifact.get("log_target") else values
 
 
 def naive_forecast(task, features):
@@ -227,6 +261,48 @@ def predict_with(conn, symbol, interval=INTERVAL, save=True, source="adhoc", tas
     return to_response(symbol, open_time, value, entry["model_version"], task)
 
 
+def backfill_with(conn, symbol, interval=INTERVAL, task=TASK):
+    """Predictions of the active model for every candle after its training period (source 'backfill').
+
+    Returns the number of rows written. Out-of-sample only: train_end is the newest candle the model was
+    fitted on, so everything after it is new to the model.
+    """
+    entry = load_active_model(conn, symbol, task=task, interval=interval)
+    artifact = load_artifact(entry["artifact_path"])
+    rows = load_features_since(conn, entry["symbol_id"], artifact["feature_cols"], entry["train_end"], interval)
+    if rows.empty:
+        return 0
+    if (rows["feature_set"] != artifact["feature_set"]).any():
+        raise PredictionError(f"Model {entry['model_version']} was trained on feature set "
+                              f"{artifact['feature_set']}, gold has other rows. Retrain the model.")
+    values = score_many(artifact, rows)
+    batch = []
+    for i, value in enumerate(values):
+        if not np.isfinite(value):
+            continue                                  # the model gives no answer for this candle: skip it
+        features = rows.iloc[i]
+        baseline = naive_forecast(task, features)
+        batch.append(prediction_row(entry, features["open_time"].to_pydatetime(), float(value),
+                                    artifact["horizon_candles"], interval, task, "backfill",
+                                    None if pd.isna(baseline) else float(baseline)))
+    save_predictions(conn, batch)
+    return len(batch)
+
+
+def backfill_all(interval=INTERVAL, tasks=TASKS):
+    """backfill_with() for every task and symbol with an active model: ({"direction/BTCUSDT": rows}, errors)."""
+    counts, errors = {}, {}
+    with closing(get_pg_connection()) as conn:
+        for task in tasks:
+            for symbol in symbols_with_model(conn, task=task, interval=interval):
+                try:
+                    counts[f"{task}/{symbol}"] = backfill_with(conn, symbol, interval, task=task)
+                except PredictionError as error:
+                    conn.rollback()
+                    errors[f"{task}/{symbol}"] = str(error)
+    return counts, errors
+
+
 def predict(symbol, interval=INTERVAL, save=True, task=TASK):
     """One prediction for the newest candle of a symbol. See the top of the file."""
     with closing(get_pg_connection()) as conn:
@@ -256,10 +332,17 @@ def main():
     parser.add_argument("--task", choices=TASKS, default=None, help="default: direction (all tasks with --all)")
     parser.add_argument("--all", action="store_true", help="every symbol with an active model (batch)")
     parser.add_argument("--no-save", action="store_true", help="do not write to the predictions table")
+    parser.add_argument("--backfill", action="store_true",
+                        help="with --all: also predict every candle after each active model's training period")
     args = parser.parse_args()
+    if args.backfill and (not args.all or args.no_save):
+        parser.error("--backfill works together with --all and writes to the database (no --no-save)")
     try:
         if args.all:
             tasks = (args.task,) if args.task else TASKS
+            if args.backfill:
+                counts, errors = backfill_all(tasks=tasks)
+                print(json.dumps({"backfilled": counts, "errors": errors}, indent=2))
             results, errors = predict_all(save=not args.no_save, tasks=tasks)
             print(json.dumps({"predictions": results, "errors": errors}, indent=2))
             if errors and not results:

@@ -19,6 +19,8 @@ Endpoints:
     GET /predict/{symbol}?task=direction|volatility
     GET /predict?symbol=&task=        same, symbol as query parameter
     GET /metrics                      Prometheus metrics (requests, status codes, latency) for Grafana
+    GET /predictions/history?symbol=&task=&limit=   past predictions next to what really happened
+    GET /models?task=&active_only=    trained models from the registry, with their test scores
 
 Run from the repo root:
     uvicorn src.api.main:app --reload
@@ -28,7 +30,7 @@ import sys
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -123,6 +125,36 @@ class Prediction(BaseModel):
     model_version: str
     source: str                    # "model" (active model in DB) or "baseline"
     stale: bool = False            # True if the model's prediction is older than the newest candle
+
+
+class PredictionPoint(BaseModel):
+    open_time: datetime            # candle the prediction is based on
+    model_version: str
+    source: str                    # "batch" (Airflow, live), "backfill" (after training), "adhoc" (by hand)
+    horizon_candles: int
+    predicted: Optional[float] = None        # P(up) for direction, expected volatility for volatility
+    predicted_up: Optional[bool] = None      # direction only
+    baseline: Optional[float] = None         # naive forecast for the same candle (0.5 / last 4h volatility)
+    realized_ret: Optional[float] = None     # what really happened; null until the outcome is known
+    realized_up: Optional[bool] = None
+    realized_vol: Optional[float] = None
+
+
+class ModelInfo(BaseModel):
+    model_id: int
+    task: str
+    symbol: str                    # "ALL" = one shared model for every symbol
+    interval: str
+    model_version: str
+    algo: str
+    feature_set: str
+    horizon_candles: int
+    metrics: dict[str, Any]        # test scores, e.g. test_auc / test_rmse, baseline_*, improvement
+    train_start: datetime
+    train_end: datetime
+    trained_at: datetime
+    is_active: bool
+    promoted_at: Optional[datetime] = None
 
 
 # ---------------------------------------------------------------- app
@@ -251,3 +283,38 @@ def predict_query(
 ):
     """Same as /predict/{symbol}, with the symbol as a query parameter (default BTCUSDT)."""
     return _predict(symbol, task, interval, db)
+
+
+@app.get("/predictions/history", response_model=list[PredictionPoint], tags=["ml"])
+def prediction_history(
+    symbol: str = Query("BTCUSDT", pattern=SYMBOL_PATTERN),
+    task: Task = Query(Task.direction),
+    interval: str = Query("15m", pattern=r"^\d{1,2}[mhd]$"),
+    limit: int = Query(96, ge=1, le=MAX_CANDLES),
+    db: Database = Depends(get_db),
+):
+    """The newest `limit` predictions, one per candle, oldest first, next to what really happened.
+
+    Empty list before the first prediction. `realized_*` is null until the outcome is known.
+    """
+    rows = db.fetch_all("prediction_history", {"symbol": symbol, "interval": interval,
+                                               "task": task.value, "limit": limit})
+    return [PredictionPoint(
+        open_time=r["open_time"], model_version=r["model_version"], source=r["source"],
+        horizon_candles=r["horizon_candles"], predicted=r["y_pred_value"], baseline=r["y_baseline"],
+        predicted_up=None if r["y_pred_label"] is None else bool(r["y_pred_label"]),
+        realized_ret=r["realized_ret"], realized_vol=r["realized_vol"],
+        realized_up=None if r["realized_dir"] is None else bool(r["realized_dir"]),
+    ) for r in rows]
+
+
+@app.get("/models", response_model=list[ModelInfo], tags=["ml"])
+def models(
+    task: Optional[Task] = Query(None),
+    active_only: bool = Query(False),
+    limit: int = Query(50, ge=1, le=500),
+    db: Database = Depends(get_db),
+):
+    """Trained models from the registry, newest first; `active_only=true` gives the models in use."""
+    return db.fetch_all("models", {"task": task.value if task else None, "active_only": active_only,
+                                   "limit": limit})
