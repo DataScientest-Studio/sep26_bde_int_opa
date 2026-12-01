@@ -83,6 +83,47 @@ services:
       postgres:
         condition: service_healthy
 
+  # ---------------- Monitoring (Stage 4): Prometheus collects the API metrics, Grafana shows them ----------------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: opa_prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: opa_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin              # local only
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"          # the dashboard opens without login (read-only)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/opa_api.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro   # data source + dashboard loader
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro   # the dashboard JSON
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
   # ---------------- Airflow (Stage 3): own metadata DB, LocalExecutor ----------------
   airflow-db:
     image: postgres:16
@@ -142,3 +183,5 @@ volumes:
   mongo_data:
   airflow_db_data:
   airflow_logs:
+  prometheus_data:
+  grafana_data:

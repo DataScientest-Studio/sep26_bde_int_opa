@@ -1,0 +1,10 @@
+# Loads every dashboard JSON in /var/lib/grafana/dashboards (= monitoring/grafana/dashboards in the repo).
+apiVersion: 1
+providers:
+  - name: OPA
+    folder: OPA
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

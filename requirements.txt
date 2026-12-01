@@ -7,5 +7,6 @@ pandas
 fastapi
 uvicorn
 httpx
+prometheus-fastapi-instrumentator>=7,<8   # GET /metrics for Prometheus / Grafana
 scikit-learn==1.7.2   # pinned: a saved model only loads safely with the version that trained it
 joblib

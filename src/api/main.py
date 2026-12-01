@@ -18,6 +18,7 @@ Endpoints:
     GET /features/latest?symbol=      newest gold feature row
     GET /predict/{symbol}?task=direction|volatility
     GET /predict?symbol=&task=        same, symbol as query parameter
+    GET /metrics                      Prometheus metrics (requests, status codes, latency) for Grafana
 
 Run from the repo root:
     uvicorn src.api.main:app --reload
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query
+from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -128,8 +130,17 @@ class Prediction(BaseModel):
 app = FastAPI(
     title="OPA API",
     description="Binance BTC/SOL candles, gold features and model predictions.",
-    version="0.2.0",
+    version="0.3.0",
 )
+
+# Monitoring: count every request (endpoint, method, exact status code: 200, 404, 422, 503 ...)
+# and time it. Prometheus scrapes GET /metrics, Grafana draws the dashboard from it (monitoring/).
+# Not counted: /metrics (Prometheus scrapes it every 10 s) and /health (the Docker healthcheck
+# calls it every 15 s), so the numbers show real traffic only.
+Instrumentator(
+    should_group_status_codes=False,
+    excluded_handlers=["/metrics", "/health"],
+).instrument(app).expose(app, include_in_schema=False)
 
 
 @app.get("/health", tags=["system"])
@@ -197,9 +208,12 @@ def _predict(symbol: str, task: "Task", interval: str, db: "Database") -> dict:
                    stale=r["open_time"] < latest["open_time"])   # batch job is behind the newest candle
         if task is Task.direction:
             label = r["y_pred_label"]
-            out.update(prob_up=r["y_pred_value"], predicted_up=None if label is None else bool(label))
+            value = r["y_pred_value"]
+            out.update(prob_up=None if value is None else round(value, 4),
+                       predicted_up=None if label is None else bool(label))
         else:
-            out.update(predicted_vol=r["y_pred_value"])
+            value = r["y_pred_value"]
+            out.update(predicted_vol=None if value is None else round(value, 6))
         return out
 
     if task is Task.direction:
