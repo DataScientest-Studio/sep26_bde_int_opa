@@ -5,6 +5,9 @@
 **Mentor:** Nicolas Fradin
 **Stage deadline:** 19 October 2026
 
+> This is the Stage 1 report, kept as it was handed in, apart from the open to-do notes, which are closed below.
+> The final report covering the whole project is [final_report.pdf](final_report.pdf).
+
 ---
 
 ## 1. Introduction
@@ -95,7 +98,7 @@ Our approach combines both ideas and adds an explicit **bronze / silver / gold**
 - Connection limits: a connection lasts at most 24 hours. Binance sends a ping every 20 seconds and disconnects if no pong comes back within a minute; the websocket-client library answers automatically.
 - Reconnects: the extractor runs in a loop. When Binance closes the connection, the network drops, or no message arrives for 60 seconds, it waits 5 seconds and connects again. Candles missed during a reconnect can be filled later from the REST API.
 - Open question for Stage 2: the live stream uses 1m candles while the history uses 15m. A model trained on 15m candles needs 15m live input, so we will either subscribe to kline_15m as well or resample 1m candles to 15m in the silver/gold layer.
-- Real example of one stored document (docs/samples/bronze_ws_example.json):
+- Real example of one stored document (docs/samples/bronze_websocket_example.json):
 {
   "symbol": "BTCUSDT",
   "interval": "1m",
@@ -204,11 +207,8 @@ No normalization or dimensionality reduction is done at this stage. Feature scal
 
 ## 5. Examples of collected data
 
-**TODO (after the first full run):**
-- One raw REST document from MongoDB `raw_klines`
-- One raw WebSocket document from MongoDB `raw_klines`
-- A few rows from `fact_kline` (SQL query + result)
-- Row counts per symbol and interval:
+Real stored documents of both sources are shown in section 2 and saved in `docs/samples/`
+(`bronze_rest_example.json`, `bronze_websocket_example.json`). The row counts per symbol and interval come from this query:
 
 ```sql
 SELECT s.symbol, f.interval, COUNT(*) AS candles,
@@ -218,6 +218,9 @@ JOIN dim_symbol s USING (symbol_id)
 GROUP BY s.symbol, f.interval
 ORDER BY s.symbol, f.interval;
 ```
+
+The full six-month load gave 17,280 15-minute candles per symbol (21 May to 17 Nov 2026); the final report has the
+statistics of the whole dataset.
 
 ---
 
@@ -229,7 +232,7 @@ ORDER BY s.symbol, f.interval;
 - Live data depends on a running WebSocket connection; gaps can be filled later from the REST API.
 
 **Next steps (Stage 2, until 2 November)**
-- **TODO (team decision):** ML or Dashboard path
+- Decision taken: the ML path, with two models (direction and volatility)
 - Feature engineering into `gold_features` (returns, moving averages, RSI, volatility, target)
 - FastAPI endpoints for candles, statistics and predictions
 
@@ -245,6 +248,5 @@ ORDER BY s.symbol, f.interval;
 | `src/data/extract_rest.py` | Binance REST → MongoDB (bronze) |
 | `src/data/extract_ws.py` | Binance WebSocket → MongoDB (bronze) |
 | `src/data/transform.py` | MongoDB → PostgreSQL (silver) |
-| `src/data/seed_sample.py` | Sample bronze documents for testing |
 | `tests/` | Unit tests run by GitHub Actions |
 | `docs/architecture.md` | UML diagrams and design decisions |

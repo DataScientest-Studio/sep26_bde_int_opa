@@ -39,9 +39,7 @@ def test_one_document_per_kline_in_the_agreed_format():
 
 
 def test_transform_can_read_the_documents():
-    transform = pytest.importorskip("transform")      # the contract test runs once transform.py exists
-    if not hasattr(transform, "parse_document"):
-        pytest.skip("transform.py is not implemented yet")
+    transform = pytest.importorskip("transform")      # contract test: the transform reads what the extractor writes
     doc = extract_rest.make_documents("BTCUSDT", "15m", KLINES[:1])[0]
     row = transform.parse_document(doc, now=datetime(2026, 1, 1, tzinfo=timezone.utc))
     assert row["open_time"] == datetime(2025, 10, 9, 9, 0, tzinfo=timezone.utc)

@@ -55,9 +55,7 @@ def test_only_finished_candles_are_saved():
 
 
 def test_transform_can_read_the_documents():
-    transform = pytest.importorskip("transform")      # the contract test runs once transform.py exists
-    if not hasattr(transform, "parse_document"):
-        pytest.skip("transform.py is not implemented yet")
+    transform = pytest.importorskip("transform")      # contract test: the transform reads what the extractor writes
     row = transform.parse_document(extract_ws.make_document(message(closed=True)))
     assert row["open_time"] == datetime(2025, 10, 9, 9, 0, tzinfo=timezone.utc)
     assert row["close"] == Decimal("121320.40")
