@@ -1,7 +1,7 @@
 # Release: runs on every push to master, which means every merged pull request.
 #   1. checks   the whole CI workflow (lint, tests, DAG tests, images + smoke test)
 #   2. publish  builds the three images and pushes them to Docker Hub:
-#                 <user>/opa-api, <user>/opa-streamlit, <user>/opa-airflow
+#                 $DOCKERHUB_USERNAME/opa-api, $DOCKERHUB_USERNAME/opa-streamlit, $DOCKERHUB_USERNAME/opa-airflow
 #               each tagged "latest" and "sha-<commit>", so every version on master can be pulled again.
 #
 # Docker Hub needs two repository secrets (GitHub: Settings > Secrets and variables > Actions):

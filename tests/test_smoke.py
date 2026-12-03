@@ -1,4 +1,4 @@
-"""Placeholder test so CI (pytest) passes until real API tests exist (Stage 4)."""
+"""Basic repository checks: the files the whole stack is built from exist."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

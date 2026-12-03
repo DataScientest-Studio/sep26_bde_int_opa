@@ -1,30 +1,78 @@
-# OPA – Crypto Data Pipeline (Binance)
+# OPA CryptoBot: crypto data pipeline (Binance)
 
-DataScientest Data Engineering project (sep26_bde_int_opa).
+DataScientest Data Engineering project (`sep26_bde_int_opa`), September to December 2026.
+Team: Talgat Melisbekov and Dennis Secic. Mentor: Nicolas Fradin.
+
+The project collects 15-minute candles for Bitcoin and Solana from Binance and stores them in three layers
+(MongoDB bronze, PostgreSQL silver and gold). It computes 32 features per candle and forecasts the direction of the next
+candle and the volatility of the next hour. A FastAPI service, a Streamlit app and a Grafana dashboard show the results.
+Airflow runs the pipeline every 15 minutes, and GitHub Actions tests every change.
+
+**Documents:** [Final report](docs/final_report.pdf) · [Defense slides](docs/defense_slides.pdf) ·
+[Stage 1 report](docs/report_stage1.md) · [Architecture and UML](docs/architecture.md) · [Design decisions](docs/decisions.md)
+
+**Results** on the test month (21 Oct to 17 Nov 2026, never used for training or model choice):
+
+- **Volatility:** the model's error (RMSE) is 15–17 % below the persistence baseline's.
+- **Direction:** the model reaches a test AUC of 0.51, which is chance level.
+
+Details are in chapter 4 of the final report.
+
+## Quick start
+
+```bash
+git clone https://github.com/DataScientest-Studio/sep26_bde_int_opa.git
+cd sep26_bde_int_opa
+cp .env.example .env
+docker compose up -d --build
+```
+
+| Service | Address |
+|---|---|
+| Streamlit front-end | http://localhost:8501 |
+| API and its docs | http://localhost:8000/docs |
+| Airflow | http://localhost:8080 (`admin` / `admin`, local only) |
+| Grafana | http://localhost:3000 |
+| Prometheus | http://localhost:9090 |
+
+On the first start:
+
+1. The first run of `opa_pipeline_15m` loads the last 180 days from Binance.
+2. Then trigger `opa_retrain_weekly` once in the Airflow UI (the play button), so the pipeline has models to use.
+
+The sections below explain each part in detail.
 
 ## Architecture
 
 ```
 Binance REST (history) ─┐
-                        ├─> MongoDB: raw_klines   (BRONZE, raw data as received)
-Binance WebSocket (live)┘          │
-                                   ▼  transform.py
-                         PostgreSQL: fact_kline    (SILVER, clean candles)
-                                   │
+                        ├─> MongoDB: raw_klines                        BRONZE  raw data as received
+Binance WebSocket (live)┘          │ transform.py
                                    ▼
-                         PostgreSQL: gold_features, outcomes, model_registry, predictions (GOLD)
-                                   │
+                         PostgreSQL: fact_kline, dim_symbol            SILVER  clean candles
+                                   │ build_features.py
                                    ▼
-                         FastAPI ──> Streamlit
+                         PostgreSQL: gold_features, outcomes           GOLD    features, what really happened
+                                   │ train_model.py, predict_model.py
+                                   ▼
+                         PostgreSQL: model_registry, predictions       GOLD    models, forecasts
+                                   │ SQL, read-only
+                                   ▼
+                         FastAPI ──────────────> Streamlit (4 pages, data only through the API)
+                            │ GET /metrics
+                            ▼
+                         Prometheus ───────────> Grafana (dashboard "OPA API health")
 ```
 
-- **Assets:** BTCUSDT, SOLUSDT
-- **REST:** 15m candles, ~6 months history
-- **WebSocket:** 1m live candles
+- **Airflow** runs every step from extract to predict every 15 minutes, and retrains the models every Sunday.
+- **Docker Compose** runs all ten services; **GitHub Actions** tests every push and publishes the tested images to Docker Hub on every merge.
+- **Assets:** BTCUSDT and SOLUSDT.
+- **REST:** 15-minute candles, the last 180 days, then catch-up on every run.
+- **WebSocket:** live candles (`WS_INTERVAL`, default 1m).
 
 Detailed UML diagrams (data flow + data model) and design decisions: [docs/architecture.md](docs/architecture.md)
 
-## Local setup
+## Local setup (development)
 
 Requirements: Docker, Python 3.10+
 
@@ -181,7 +229,8 @@ its dashboard, and runs every Streamlit page inside its container against that A
 It tests what unit tests cannot: that the images start, find each other by service name, and work together on real
 tables.
 
-**Docker Hub:** the images are pushed as `<user>/opa-api`, `<user>/opa-streamlit` and `<user>/opa-airflow`, tagged
+**Docker Hub:** the images are pushed as `$DOCKERHUB_USERNAME/opa-api`, `$DOCKERHUB_USERNAME/opa-streamlit` and
+`$DOCKERHUB_USERNAME/opa-airflow`, tagged
 `latest` and `sha-<commit>`. The workflow needs two repository secrets (GitHub: *Settings > Secrets and variables >
 Actions*): `DOCKERHUB_USERNAME` (lower case) and `DOCKERHUB_TOKEN` (Docker Hub: *Account settings > Personal access
 tokens*, permission *Read & Write*). Without them the release still builds the images and only skips the push, with a
@@ -264,7 +313,7 @@ Based on the DataScientest template (cookiecutter data science).
 │   ├── 01_train_direction.ipynb  # direction model, step by step  (Dennis, Stage 2)
 │   └── 02_train_volatility.ipynb # volatility model, step by step (Dennis, Stage 3)
 ├── tests/                    # unit tests (pytest); tests/smoke/: the CI smoke test of the running stack
-├── docs/                     # UML, report, data samples
+├── docs/                     # final report, defense slides, Stage 1 report, UML, decisions, bronze samples
 ├── reports/figures/
 └── scratch/                  # personal experiments, ignored by git (see scratch/README.md)
 ```
