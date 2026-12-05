@@ -36,7 +36,7 @@
 
 ### 1.4 Similar projects
 
-Two earlier DataScientest cohorts built OPA projects that we reviewed for inspiration:
+Two earlier Liora cohorts built OPA projects that we reviewed for inspiration:
 - One team used the same Binance REST + WebSocket sources with MongoDB, Kafka, Airflow, FastAPI and Dash.
 - Another team used the CoinGecko API with PostgreSQL only, storing historical and streaming data in separate tables.
 

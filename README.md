@@ -1,6 +1,6 @@
 # OPA CryptoBot: crypto data pipeline (Binance)
 
-DataScientest Data Engineering project (`sep26_bde_int_opa`), September to December 2026.
+Liora Data Engineering project (`sep26_bde_int_opa`), September to December 2026.
 Team: Talgat Melisbekov and Dennis Secic. Mentor: Nicolas Fradin.
 
 The project collects 15-minute candles for Bitcoin and Solana from Binance and stores them in three layers
@@ -260,7 +260,7 @@ Do not change this format without telling the team first.
 
 ## Repo structure
 
-Based on the DataScientest template (cookiecutter data science).
+Based on the Liora project template (cookiecutter data science).
 
 ```
 ├── .github/workflows/
