@@ -4,7 +4,7 @@ Owner: Talgat  (Stage 2)
 
 What it does:
 1. Reads closed candles per symbol/interval from fact_kline
-2. compute_features(): 34 features per candle, each using only candles with
+2. compute_features(): 32 features per candle, each using only candles with
    open_time <= the row's open_time (no look-ahead). Pure pandas, no DB.
 3. compute_outcomes(): what really happened after candle t for each horizon
    (1 candle, 4 candles). These are the training targets and the truth that
