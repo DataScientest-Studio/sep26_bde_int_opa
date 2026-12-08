@@ -70,7 +70,7 @@ Binance WebSocket (live)┘          │ transform.py
 - **REST:** 15-minute candles, the last 180 days, then catch-up on every run.
 - **WebSocket:** live candles (`WS_INTERVAL`, default 1m).
 
-Detailed UML diagrams (data flow + data model) and design decisions: [docs/architecture.md](docs/architecture.md)
+Detailed UML diagrams (data flow + data model): [docs/architecture.md](docs/architecture.md). Design decisions: [docs/decisions.md](docs/decisions.md)
 
 ## Local setup (development)
 
@@ -283,7 +283,7 @@ Based on the Liora project template (cookiecutter data science).
 ├── .streamlit/config.toml    # Streamlit settings
 ├── sql/
 │   ├── init.sql              # Postgres schema (silver + gold)
-│   └── queries/              # reusable SQL used by the API, features and report
+│   └── queries/              # one SQL file per API query, plus the training dataset
 ├── src/
 │   ├── data/
 │   │   ├── db.py             # shared DB connections

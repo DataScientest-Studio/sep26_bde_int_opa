@@ -32,9 +32,10 @@ flowchart LR
     WS -- "extract_ws.py" --> RAW
     RAW -- "transform.py" --> FACT
     DIM --- FACT
-    FACT -- "feature engineering<br/>(Stage 2)" --> FEAT
-    FEAT -- "model · predict.py<br/>(Stage 2)" --> PRED
+    FACT -- "build_features.py" --> FEAT
+    FEAT -- "train_model.py<br/>predict_model.py" --> PRED
     FACT --> API
+    FEAT --> API
     PRED --> API
     API --> UI
 ```
@@ -43,7 +44,7 @@ flowchart LR
 |---|---|---|---|
 | Bronze | MongoDB `raw_klines` | Raw Binance responses, unchanged, plus `symbol`, `interval`, `source`, `ingested_at` | Schema-less: REST (array) and WebSocket (object) payloads have different shapes; keeping the original allows reprocessing without re-downloading |
 | Silver | PostgreSQL `fact_kline`, `dim_symbol` | Typed, deduplicated candles in one structure for all symbols | Fixed schema, primary key prevents duplicates, joins and SQL aggregations |
-| Gold | PostgreSQL `gold_features`, `outcomes`, `model_registry`, `predictions` | Model features, realized targets, trained models and their predictions | Ready-to-serve tables read by FastAPI and Streamlit |
+| Gold | PostgreSQL `gold_features`, `outcomes`, `model_registry`, `predictions` | Model features, realized targets, trained models and their predictions | Ready-to-serve tables read by FastAPI; Streamlit gets them only through the API |
 
 ## 2. Data model (UML class diagram)
 
