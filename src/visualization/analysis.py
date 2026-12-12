@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 CANDLE = pd.Timedelta(minutes=15)
-FRESH_MINUTES = 45      # the same limit as the pipeline's quality gate (src/pipeline/check_quality.py)
+FRESH_MINUTES = 45      # minutes after the candle closed; the quality gate (check_quality.py) counts its 45 from the open
 
 ALGO_NAMES = {
     "HistGradientBoostingClassifier": "Gradient boosting",
