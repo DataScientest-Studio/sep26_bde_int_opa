@@ -1,4 +1,4 @@
-"""Data quality gate for the batch pipeline (last task of the Airflow DAG).
+"""Data quality gate for the batch pipeline (the Airflow task right before predict).
 
 Owner: Talgat
 

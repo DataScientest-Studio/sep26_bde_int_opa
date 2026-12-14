@@ -151,7 +151,7 @@ Notes:
 - The pipeline only runs while the machine is awake and Docker is running; after a pause the next run catches up.
 - Pause the DAG in the UI before running the scripts by hand, so two runs don't overlap.
 - Don't keep `extract_ws.py` running next to Airflow for now: `transform.py` reads the whole `raw_klines`
-  collection every run, and the WebSocket adds a document every ~2 s. (Planned: incremental transform.)
+  collection every run, and the WebSocket adds one document per coin every minute. (Planned: incremental transform.)
 
 ### API
 
@@ -301,7 +301,7 @@ Based on the Liora project template (cookiecutter data science).
 │   ├── monitoring/
 │   │   └── traffic.py        # demo traffic for the Grafana dashboard  (Talgat, Stage 4)
 │   ├── pipeline/
-│   │   └── check_quality.py  # data quality gate, last DAG task (Talgat, Stage 3)
+│   │   └── check_quality.py  # data quality gate, runs before predict (Talgat, Stage 3)
 │   └── visualization/        # Streamlit front-end        (Dennis, Stage 4)
 │       ├── app.py            # entry point: navigation, API status
 │       ├── views/            # one file per page: overview, market, predictions, models
